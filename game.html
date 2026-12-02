@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rocket Rush — one prompt, one game</title>
+<style>
+  body { margin: 0; background: #0a0a1a; display: flex; justify-content: center;
+         align-items: center; min-height: 100vh; font-family: system-ui, sans-serif; }
+  #wrap { text-align: center; }
+  canvas { background: #0b0b24; border: 2px solid #3a3a6e; border-radius: 8px;
+           display: block; touch-action: none; }
+  #hud { color: #e8e8ff; display: flex; justify-content: space-between;
+         width: 480px; margin: 0 auto 8px; font-size: 18px; font-weight: 700; }
+  #msg { color: #9dff9d; height: 24px; margin-top: 8px; font-size: 16px; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <div id="hud"><span id="score">SCORE 0</span><span id="lives">&#10084;&#10084;&#10084;</span><span id="time">45s</span></div>
+  <canvas id="game" width="480" height="640"></canvas>
+  <div id="msg">Move with &larr; &rarr; or drag &mdash; dodge asteroids, grab fuel cells!</div>
+</div>
+<script>
+(function () {
+  'use strict';
+  var cv = document.getElementById('game');
+  var ctx = cv.getContext('2d');
+  var W = 480, H = 640;
+  var GROUND = H - 70;
+  var rocket = { x: W / 2, y: GROUND - 30, w: 44, h: 56, speed: 6 };
+  var keys = {};
+  var asteroids = [], fuels = [], stars = [];
+  var score = 0, lives = 3, timeLeft = 45, over = false, started = false;
+  var last = performance.now(), spawnT = 0, elapsed = 0;
+  var scoreEl = document.getElementById('score');
+  var livesEl = document.getElementById('lives');
+  var timeEl = document.getElementById('time');
+  var msgEl = document.getElementById('msg');
+
+  for (var i = 0; i < 70; i++) {
+    stars.push({ x: Math.random() * W, y: Math.random() * H, r: Math.random() * 1.6 + 0.4 });
+  }
+
+  function spawnAsteroid() {
+    asteroids.push({ x: 20 + Math.random() * (W - 40), y: -30,
+      r: 16 + Math.random() * 14, vy: 2.2 + Math.random() * 1.8, rot: Math.random() * 6.28, vr: (Math.random() - 0.5) * 0.06 });
+  }
+  function spawnFuel() {
+    fuels.push({ x: 20 + Math.random() * (W - 40), y: -20, r: 13, vy: 2.0 + Math.random() * 1.2, pulse: 0 });
+  }
+  function hit(a, b) {
+    var dx = a.x - b.x, dy = a.y - b.y;
+    return dx * dx + dy * dy < (a.r + b.r * 0.7) * (a.r + b.r * 0.7);
+  }
+  function rocketBox() { return { x: rocket.x, y: rocket.y, r: 20 }; }
+
+  function drawRocket() {
+    ctx.save();
+    ctx.translate(rocket.x, rocket.y);
+    ctx.fillStyle = '#ff9d2e';
+    ctx.beginPath();
+    ctx.moveTo(-8, 26); ctx.lineTo(0, 44 + Math.random() * 8); ctx.lineTo(8, 26);
+    ctx.closePath(); ctx.fill();
+    ctx.fillStyle = '#e8ecff';
+    ctx.beginPath();
+    ctx.moveTo(0, -28); ctx.quadraticCurveTo(18, -5, 14, 22);
+    ctx.lineTo(-14, 22); ctx.quadraticCurveTo(-18, -5, 0, -28);
+    ctx.fill();
+    ctx.fillStyle = '#37c8ff';
+    ctx.beginPath(); ctx.arc(0, -2, 8, 0, 6.283); ctx.fill();
+    ctx.fillStyle = '#ff5a5a';
+    ctx.fillRect(-20, 12, 7, 14); ctx.fillRect(13, 12, 7, 14);
+    ctx.restore();
+  }
+  function drawAsteroid(a) {
+    ctx.save();
+    ctx.translate(a.x, a.y); ctx.rotate(a.rot);
+    ctx.fillStyle = '#8a8a9e';
+    ctx.beginPath();
+    for (var k = 0; k < 8; k++) {
+      var ang = k / 8 * 6.283, rr = a.r * (0.85 + ((k * 37) % 10) / 50);
+      if (k === 0) ctx.moveTo(Math.cos(ang) * rr, Math.sin(ang) * rr);
+      else ctx.lineTo(Math.cos(ang) * rr, Math.sin(ang) * rr);
+    }
+    ctx.closePath(); ctx.fill();
+    ctx.fillStyle = '#6a6a80';
+    ctx.beginPath(); ctx.arc(-a.r * 0.3, -a.r * 0.2, a.r * 0.25, 0, 6.283); ctx.fill();
+    ctx.beginPath(); ctx.arc(a.r * 0.35, a.r * 0.3, a.r * 0.18, 0, 6.283); ctx.fill();
+    ctx.restore();
+  }
+  function drawFuel(f) {
+    ctx.save();
+    ctx.translate(f.x, f.y);
+    ctx.shadowColor = '#39ff88'; ctx.shadowBlur = 14 + Math.sin(f.pulse) * 6;
+    ctx.fillStyle = '#39ff88';
+    ctx.beginPath();
+    ctx.moveTo(0, -f.r); ctx.lineTo(f.r * 0.7, 0); ctx.lineTo(0, f.r); ctx.lineTo(-f.r * 0.7, 0);
+    ctx.closePath(); ctx.fill();
+    ctx.shadowBlur = 0;
+    ctx.fillStyle = '#0b3d1e';
+    ctx.font = 'bold 13px system-ui, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText('F', 0, 1);
+    ctx.restore();
+  }
+
+  function update(dt) {
+    if (over) return;
+    elapsed += dt;
+    timeLeft = Math.max(0, 45 - Math.floor(elapsed / 1000));
+    if (timeLeft === 0) { over = true; msgEl.textContent = 'TIME UP! Final score: ' + score; return; }
+    if (keys.ArrowLeft || keys.a) rocket.x -= rocket.speed;
+    if (keys.ArrowRight || keys.d) rocket.x += rocket.speed;
+    rocket.x = Math.max(24, Math.min(W - 24, rocket.x));
+    spawnT += dt;
+    if (spawnT > 650) { spawnT = 0; spawnAsteroid(); if (Math.random() < 0.55) spawnFuel(); }
+    var rb = rocketBox();
+    for (var i = asteroids.length - 1; i >= 0; i--) {
+      var a = asteroids[i];
+      a.y += a.vy; a.rot += a.vr;
+      if (hit(a, rb)) {
+        asteroids.splice(i, 1);
+        lives -= 1;
+        livesEl.textContent = '\u2764'.repeat(Math.max(0, lives));
+        if (lives <= 0) { over = true; msgEl.textContent = 'GAME OVER! Final score: ' + score; }
+        continue;
+      }
+      if (a.y - a.r > H) asteroids.splice(i, 1);
+    }
+    for (var j = fuels.length - 1; j >= 0; j--) {
+      var f = fuels[j];
+      f.y += f.vy; f.pulse += 0.15;
+      if (hit(f, rb)) {
+        fuels.splice(j, 1);
+        score += 10;
+        scoreEl.textContent = 'SCORE ' + score;
+        continue;
+      }
+      if (f.y - f.r > H) fuels.splice(j, 1);
+    }
+    timeEl.textContent = timeLeft + 's';
+  }
+
+  function draw() {
+    ctx.fillStyle = '#0b0b24'; ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = '#ffffff';
+    stars.forEach(function (s) { ctx.globalAlpha = 0.4 + (s.r % 1) * 0.5; ctx.beginPath(); ctx.arc(s.x, s.y, s.r, 0, 6.283); ctx.fill(); });
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = '#3a2a1a'; ctx.fillRect(0, GROUND + 34, W, H - GROUND - 34);
+    ctx.fillStyle = '#ff5a2e'; ctx.fillRect(0, GROUND + 34, W, 4);
+    asteroids.forEach(drawAsteroid);
+    fuels.forEach(drawFuel);
+    drawRocket();
+    if (!started) {
+      ctx.fillStyle = 'rgba(5,5,20,0.72)'; ctx.fillRect(0, 0, W, H);
+      ctx.fillStyle = '#ffffff'; ctx.font = 'bold 34px system-ui, sans-serif';
+      ctx.textAlign = 'center'; ctx.fillText('ROCKET RUSH', W / 2, H / 2 - 30);
+      ctx.font = '18px system-ui, sans-serif'; ctx.fillStyle = '#9dff9d';
+      ctx.fillText('Press any key or tap to launch', W / 2, H / 2 + 8);
+      ctx.fillStyle = '#c8c8ff';
+      ctx.fillText('Dodge asteroids \u2022 Grab fuel +10', W / 2, H / 2 + 40);
+    }
+    if (over) {
+      ctx.fillStyle = 'rgba(5,5,20,0.78)'; ctx.fillRect(0, 0, W, H);
+      ctx.fillStyle = '#ffd23e'; ctx.font = 'bold 36px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(lives <= 0 ? 'GAME OVER' : 'TIME UP!', W / 2, H / 2 - 20);
+      ctx.fillStyle = '#ffffff'; ctx.font = '22px system-ui, sans-serif';
+      ctx.fillText('Final score: ' + score, W / 2, H / 2 + 22);
+    }
+  }
+
+  function loop(now) {
+    var dt = Math.min(50, now - last);
+    last = now;
+    if (started) update(dt);
+    draw();
+    requestAnimationFrame(loop);
+  }
+  function start() {
+    if (!started) { started = true; msgEl.textContent = 'Go! Dodge asteroids, grab fuel cells!'; }
+  }
+  window.addEventListener('keydown', function (e) {
+    keys[e.key] = true; start();
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') e.preventDefault();
+  });
+  window.addEventListener('keyup', function (e) { keys[e.key] = false; });
+  cv.addEventListener('pointerdown', function (e) {
+    start();
+    var r = cv.getBoundingClientRect();
+    rocket.x = (e.clientX - r.left) * (W / r.width);
+  });
+  cv.addEventListener('pointermove', function (e) {
+    if (!started) return;
+    var r = cv.getBoundingClientRect();
+    rocket.x = (e.clientX - r.left) * (W / r.width);
+  });
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
